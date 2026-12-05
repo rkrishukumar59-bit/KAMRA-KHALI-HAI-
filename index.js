@@ -1,201 +1,340 @@
-const { execSync } = require("child_process");
-try { require.resolve("telegraf"); } catch (e) { execSync("npm install telegraf express"); }
-
 const { Telegraf, Markup } = require("telegraf");
 const express = require("express");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
-const WIX_API_KEY = process.env.WIX_API_KEY;
-const WIX_SITE_ID = "0fc9717f-36c0-4f87-9a53-14f7eb76cf29";
+const ADMIN_ID = Number(process.env.ADMIN_ID);
+const API_URL = "https://vyybmmlmjmsqmwgqtgju.supabase.co/functions/v1/room-finder-api";
+const API_SECRET = process.env.ROOMFINDER_API_SECRET;
 const UPI_ID = process.env.UPI_ID;
-const UNLOCK_FEE = 10;
+const PRICE = 29;
+
+if (!BOT_TOKEN || !ADMIN_ID || !API_SECRET || !UPI_ID) {
+  throw new Error("BOT_TOKEN, ADMIN_ID, ROOMFINDER_API_SECRET aur UPI_ID set karein");
+}
 
 const bot = new Telegraf(BOT_TOKEN);
-const userState = {};
+const app = express();
+const states = {};
 
-async function wixReq(endpoint, body) {
-  const res = await fetch(`https://www.wixapis.com/wix-data/v2/${endpoint}`, {
+async function api(action, data = {}) {
+  const res = await fetch(API_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": WIX_API_KEY,
-      "wix-site-id": WIX_SITE_ID
+      "x-app-secret": API_SECRET
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify({ action, ...data })
   });
-  return res.json();
+  const result = await res.json();
+  if (!res.ok || result.error) throw new Error(result.error || "API error");
+  return result.data;
 }
 
-bot.start((ctx) => {
-  userState[ctx.chat.id] = {};
-  ctx.reply("🙏 *Welcome to Allahabad!*\n\nRoom, Flat ya Lodge dhundhne ke liye neeche *Location* par click karein:", {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard([[Markup.button.callback("📍 Location", "SELECT_LOCATION")]])
+const areas = [
+  "Katra", "Civil Lines", "Rajapur", "Rasulabad",
+  "Muzaffarpur", "Teliarganj", "Chhota Baghada",
+  "Shivpur", "Chandpur", "Salori", "Allahpur",
+  "Shantipuram", "Fafamau", "Daraganj",
+  "George Town", "Naini", "Jhusi", "Other"
+];
+
+function buttons(items, prefix, columns = 2) {
+  const rows = [];
+  for (let i = 0; i < items.length; i += columns) {
+    rows.push(items.slice(i, i + columns).map(x =>
+      Markup.button.callback(x, `${prefix}${x}`)
+    ));
+  }
+  return Markup.inlineKeyboard(rows);
+}
+
+bot.start(async ctx => {
+  states[ctx.from.id] = {};
+  await ctx.reply(
+    "🙏 *Welcome to Room Finder Allahabad!*\n\nApne liye Room, Flat ya Hostel khojiye.\n\n📍 Sabse pehle area chunein:",
+    { parse_mode: "Markdown", ...buttons(areas, "AREA_") }
+  );
+});
+
+bot.action(/^AREA_(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  states[ctx.from.id] = { area: ctx.match[1] };
+  await ctx.editMessageText("👤 Kiske liye chahiye?", {
+    ...buttons(["Boy", "Girl", "Family", "Other", "Any"], "GENDER_")
   });
 });
 
-bot.action("SELECT_LOCATION", (ctx) => {
-  ctx.answerCbQuery();
-  const locs = [["Katra", "Allahpur"], ["Salori", "Chhota Baghara"], ["Rajapur", "Daraganj"], ["Naini", "Jhusi"], ["Kydganj", "Rampur"]];
-  ctx.editMessageText("📍 *Location chunein:*", {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard(locs.map(r => r.map(l => Markup.button.callback(`📍 ${l}`, `LOC_${l}`))))
+bot.action(/^GENDER_(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  states[ctx.from.id].gender = ctx.match[1];
+  await ctx.editMessageText("🏠 Property type chunein:", {
+    ...buttons(["Room", "Flat", "Hostel"], "TYPE_")
   });
 });
 
-bot.action(/^LOC_(.+)$/, (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id] = { location: ctx.match[1] };
-  ctx.editMessageText(`📍 *${ctx.match[1]}*\n\n👤 *Gender chunein:*`, {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard([[
-      Markup.button.callback("👦 Male", "GENDER_Male"),
-      Markup.button.callback("👧 Female", "GENDER_Female")
-    ]])
+bot.action(/^TYPE_(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  states[ctx.from.id].type = ctx.match[1];
+
+  const type = ctx.match[1];
+  const ranges = type === "Room"
+    ? ["2000-2500", "2500-3000", "3000-3500", "3500-4500"]
+    : type === "Flat"
+    ? ["3000-4000", "4000-6000", "6000-8000", "8000-10000", "10000-12000"]
+    : ["2000-3000", "3000-4000", "4000-5000", "5000-7000"];
+
+  await ctx.editMessageText("💰 Monthly rent range chunein:", {
+    ...buttons(ranges, "RENT_", 2)
   });
 });
 
-bot.action(/^GENDER_(.+)$/, (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id].gender = ctx.match[1];
-  ctx.editMessageText(`👤 *${ctx.match[1]}*\n\n🏠 *Kaisa room chahiye?*`, {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard([
-      [Markup.button.callback("🏢 Flat", "TYPE_Flat")],
-      [Markup.button.callback("🛏️ Room", "TYPE_Room")],
-      [Markup.button.callback("🏨 Lodge", "TYPE_Lodge")]
-    ])
-  });
-});
+bot.action(/^RENT_(\d+)-(\d+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  const s = states[ctx.from.id] || {};
+  s.minRent = Number(ctx.match[1]);
+  s.maxRent = Number(ctx.match[2]);
 
-bot.action("TYPE_Flat", (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id].type = "Flat";
-  ctx.editMessageText("🏢 *Kaunsa Flat chahiye?*", {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard([[
-      Markup.button.callback("1 BHK", "SUB_1 BHK"),
-      Markup.button.callback("2 BHK", "SUB_2 BHK"),
-      Markup.button.callback("3 BHK", "SUB_3 BHK")
-    ]])
-  });
-});
+  await ctx.editMessageText("🔍 Rooms search ho rahe hain...");
 
-bot.action("TYPE_Room", (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id].type = "Room";
-  ctx.editMessageText("🛏️ *Room mein kya chahiye?*", {
-    parse_mode: "Markdown",
-    ...Markup.inlineKeyboard([
-      [Markup.button.callback("🚿 Separate Washroom", "SUB_Separate Washroom")],
-      [Markup.button.callback("🍳 Separate Kitchen", "SUB_Separate Kitchen")],
-      [Markup.button.callback("✅ Dono chahiye", "SUB_Dono")]
-    ])
-  });
-});
+  try {
+    const rooms = await api("search", {
+      area: s.area,
+      gender: s.gender,
+      property_type: s.type,
+      min_rent: s.minRent,
+      max_rent: s.maxRent
+    });
 
-bot.action("TYPE_Lodge", async (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id].type = "Lodge";
-  userState[ctx.chat.id].subType = "Lodge";
-  await showRooms(ctx);
-});
-
-bot.action(/^SUB_(.+)$/, async (ctx) => {
-  ctx.answerCbQuery();
-  userState[ctx.chat.id].subType = ctx.match[1];
-  await showRooms(ctx);
-});
-
-async function showRooms(ctx) {
-  const s = userState[ctx.chat.id] || {};
-  await ctx.editMessageText("🔍 *Rooms dhundhe ja rahe hain...*", { parse_mode: "Markdown" });
-
-  const res = await wixReq("items/query", {
-    dataCollectionId: "AllahabadRooms",
-    query: { filter: { available: { $eq: true } }, paging: { limit: 30 } }
-  });
-
-  const matched = (res.dataItems || []).filter(item => {
-    const d = item.data || {};
-    const areaOk = (d.area || "").toLowerCase().includes((s.location || "").toLowerCase());
-    const tStr = (d.tenantType || "").toLowerCase();
-    const genderOk = !tStr || tStr.includes("any") || tStr.includes("both") ||
-      (s.gender === "Male" && (tStr.includes("boy") || tStr.includes("male"))) ||
-      (s.gender === "Female" && (tStr.includes("girl") || tStr.includes("female")));
-    const rStr = `${d.roomType || ""} ${d.title || ""} ${(d.amenities || []).join(" ")}`.toLowerCase();
-    const typeOk = rStr.includes((s.type || "").toLowerCase());
-    let subOk = true;
-    if (s.subType && s.subType !== "Lodge") {
-      subOk = s.subType === "Dono"
-        ? (rStr.includes("washroom") && rStr.includes("kitchen"))
-        : rStr.includes(s.subType.toLowerCase());
+    if (!rooms || !rooms.length) {
+      return ctx.reply("❌ Is range mein abhi room available nahi hai.\n/start se dobara search karein.");
     }
-    return areaOk && genderOk && typeOk && subOk;
-  });
 
-  if (!matched.length) {
-    return ctx.reply(`❌ *${s.location}* mein *${s.gender} - ${s.subType}* ka room abhi available nahi hai.\n\nDobara search ke liye /start dabayein.`, { parse_mode: "Markdown" });
-  }
+    for (const r of rooms) {
+      const caption =
+        `🏠 *${r.property_type}*\n` +
+        `📍 Area: ${r.area}\n` +
+        `👤 Gender: ${r.gender}\n` +
+        `🏷️ Type: ${r.subtype || "Other"}\n` +
+        `💰 Rent: ₹${r.rent}/month\n\n` +
+        `${r.description || ""}\n\n` +
+        `🔒 Owner number unlock: ₹${PRICE}`;
 
-  for (const item of matched) {
-    const r = item.data;
-    await ctx.reply(
-      `🏠 *${r.title}*\n📍 *Location:* ${r.area}\n💰 *Rent:* ₹${r.rent}/month | *Deposit:* ₹${r.deposit || 0}\n🏷️ *Type:* ${r.roomType} (${r.tenantType})\n✨ *Facilities:* ${(r.amenities || []).join(", ") || "Standard"}\n\n🔒 *Owner ka number lene ke liye ₹${UNLOCK_FEE} pay karein:*`,
-      {
-        parse_mode: "Markdown",
-        ...Markup.inlineKeyboard([[Markup.button.callback(`💳 Pay ₹${UNLOCK_FEE} & Get Owner Number`, `PAY_${r.slug}`)]])
+      const keyboard = Markup.inlineKeyboard([[
+        Markup.button.callback(
+          `💳 Pay ₹${PRICE} & Unlock`,
+          `PAY_${r.id}`
+        )
+      ]]);
+
+      if (r.photo_url) {
+        await ctx.replyWithPhoto(r.photo_url, {
+          caption,
+          parse_mode: "Markdown",
+          ...keyboard
+        });
+      } else {
+        await ctx.reply(caption, {
+          parse_mode: "Markdown",
+          ...keyboard
+        });
       }
-    );
+    }
+  } catch (e) {
+    console.error(e);
+    ctx.reply("⚠️ Search mein problem aayi. Thodi der baad try karein.");
   }
-}
+});
 
-bot.action(/^PAY_(.+)$/, async (ctx) => {
-  ctx.answerCbQuery();
-  const slug = ctx.match[1];
-  userState[ctx.chat.id].paySlug = slug;
-  const upiLink = `upi://pay?pa=${UPI_ID}&pn=RoomFinder&am=${UNLOCK_FEE}&cu=INR&tn=${slug}`;
+bot.action(/^PAY_(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  const roomId = ctx.match[1];
+  states[ctx.from.id] = {
+    ...(states[ctx.from.id] || {}),
+    payRoom: roomId
+  };
+
+  const link = `upi://pay?pa=${encodeURIComponent(UPI_ID)}&pn=RoomFinder&am=${PRICE}&cu=INR`;
 
   await ctx.reply(
-    `💳 *Payment: ₹${UNLOCK_FEE} Only*\n\n1️⃣ Neeche UPI par *₹${UNLOCK_FEE}* pay karein:\n📲 UPI ID: \`${UPI_ID}\`\n🔗 [Pay ₹${UNLOCK_FEE} Now](${upiLink})\n\n2️⃣ Payment ke turant baad *12-digit UTR number* yahan bhejein — turant owner ka number mil jayega!`,
+    `💳 *Payment ₹${PRICE}*\n\n` +
+    `UPI ID: \`${UPI_ID}\`\n\n` +
+    `[Pay Now](${link})\n\n` +
+    `Payment karne ke baad apna 12-digit UTR number bhejein.\n\n` +
+    `⚠️ Owner number admin approval ke baad hi milega.`,
     { parse_mode: "Markdown", disable_web_page_preview: true }
   );
 });
 
-bot.on("text", async (ctx) => {
-  const utr = ctx.message.text.trim();
-  const slug = userState[ctx.chat.id]?.paySlug;
-  if (!slug) return;
+bot.command("myorders", async ctx => {
+  try {
+    const rows = await api("myorders", { user_id: ctx.from.id });
+    if (!rows.length) return ctx.reply("Abhi koi payment request nahi hai.");
 
-  if (!/^\d{12}$/.test(utr)) {
-    return ctx.reply("⚠️ Sahi *12-digit UTR number* bhejein (jaise: `432198765432`).", { parse_mode: "Markdown" });
+    for (const r of rows) {
+      await ctx.reply(
+        `Order: ${r.id}\nAmount: ₹${r.amount}\nStatus: ${r.status}`
+      );
+    }
+  } catch (e) {
+    ctx.reply("Orders load nahi hue.");
   }
+});
 
-  const used = await wixReq("items/query", { dataCollectionId: "PaymentLogs", query: { filter: { utr: { $eq: utr } } } });
-  if ((used.dataItems || []).length > 0) {
-    return ctx.reply("❌ Yeh UTR pehle use ho chuka hai.");
+bot.command("pending", async ctx => {
+  if (ctx.from.id !== ADMIN_ID) return;
+  try {
+    const rows = await api("pending", { admin_id: ADMIN_ID });
+    if (!rows.length) return ctx.reply("Koi pending payment nahi hai.");
+
+    for (const p of rows) {
+      await ctx.reply(
+        `🧾 Pending Payment\n\nID: ${p.id}\nUTR: ${p.utr}\nUser: ${p.telegram_user_id}\nRoom: ${p.rooms?.area || ""}\n\nApprove: /approve_${p.id}\nReject: /reject_${p.id}`
+      );
+    }
+  } catch (e) {
+    ctx.reply("Pending list nahi mili: " + e.message);
   }
+});
 
-  const owners = await wixReq("items/query", { dataCollectionId: "AllahabadRoomOwners", query: { filter: { roomSlug: { $eq: slug } } } });
-  if (!(owners.dataItems || []).length) {
-    return ctx.reply("⚠️ Is room ka owner number abhi update nahi hai.");
+bot.command("rooms", async ctx => {
+  if (ctx.from.id !== ADMIN_ID) return;
+  try {
+    const rows = await api("rooms", { admin_id: ADMIN_ID });
+    for (const r of rows) {
+      await ctx.reply(
+        `ID: ${r.id}\n${r.area} | ${r.property_type}\nRent: ₹${r.rent}\nAvailable: ${r.is_available}`
+      );
+    }
+  } catch (e) {
+    ctx.reply(e.message);
   }
+});
 
-  const owner = owners.dataItems[0].data;
-  await wixReq("items", {
-    dataCollectionId: "PaymentLogs",
-    dataItem: { data: { utr, payerMobile: String(ctx.chat.id), payerUpi: "Telegram", roomSlug: slug, roomTitle: owner.roomTitle || slug, paidAt: new Date().toISOString() } }
-  });
+bot.hears(/^\/approve_(.+)$/, async ctx => {
+  if (ctx.from.id !== ADMIN_ID) return;
+  try {
+    const result = await api("review", {
+      admin_id: ADMIN_ID,
+      payment_id: ctx.match[1],
+      status: "approved"
+    });
 
-  userState[ctx.chat.id].paySlug = null;
-  await ctx.reply(
-    `✅ *Payment Successful!*\n\n🏠 *Room:* ${owner.roomTitle || slug}\n👤 *Owner Name:* ${owner.ownerName}\n📞 *Owner Number:* \`${owner.ownerPhone}\`\n\nNaya room dekhne ke liye /start dabayein.`,
-    { parse_mode: "Markdown" }
+    await ctx.telegram.sendMessage(
+      result.user_id,
+      `✅ Payment approved!\n\n🏠 Area: ${result.room.area}\n💰 Rent: ₹${result.room.rent}\n👤 Owner: ${result.room.owner_name}\n📞 Number: ${result.room.owner_phone}`
+    );
+    ctx.reply("Approved. Owner number user ko bhej diya gaya.");
+  } catch (e) {
+    ctx.reply("Approval failed: " + e.message);
+  }
+});
+
+bot.hears(/^\/reject_(.+)$/, async ctx => {
+  if (ctx.from.id !== ADMIN_ID) return;
+  try {
+    const result = await api("review", {
+      admin_id: ADMIN_ID,
+      payment_id: ctx.match[1],
+      status: "rejected"
+    });
+    await ctx.telegram.sendMessage(
+      result.user_id,
+      "❌ Aapki payment request reject kar di gayi hai. Admin se sampark karein."
+    );
+    ctx.reply("Payment rejected.");
+  } catch (e) {
+    ctx.reply("Reject failed: " + e.message);
+  }
+});
+
+bot.command("addroom", async ctx => {
+  if (ctx.from.id !== ADMIN_ID) return;
+  states[ctx.from.id] = { adding: true, step: 0, values: [] };
+  ctx.reply(
+    "Room details ek-ek karke bhejein.\n1. Area"
   );
 });
 
-const app = express();
-app.get("/", (_, res) => res.send("Bot Active"));
-app.listen(process.env.PORT || 3000);
-bot.launch();
-console.log("Bot Started!");
+bot.on("text", async ctx => {
+  const id = ctx.from.id;
+  const s = states[id];
+
+  if (!s) return;
+
+  if (s.adding) {
+    s.values.push(ctx.message.text.trim());
+    const prompts = [
+      "2. Gender (Boy/Girl/Family/Other/Any)",
+      "3. Property type (Room/Flat/Hostel)",
+      "4. Subtype",
+      "5. Monthly rent (number only)",
+      "6. Description",
+      "7. Owner name",
+      "8. Owner phone",
+      "9. Photo URL (nahi hai to NONE)"
+    ];
+
+    s.step++;
+    if (s.step < 9) {
+      return ctx.reply(prompts[s.step - 1]);
+    }
+
+    try {
+      const v = s.values;
+      const result = await api("add_room", {
+        admin_id: ADMIN_ID,
+        area: v[0],
+        gender: v[1],
+        property_type: v[2],
+        subtype: v[3],
+        rent: Number(v[4]),
+        description: v[5],
+        owner_name: v[6],
+        owner_phone: v[7],
+        photo_url: v[8] === "NONE" ? null : v[8]
+      });
+      delete states[id];
+      return ctx.reply("✅ Room add ho gaya!");
+    } catch (e) {
+      delete states[id];
+      return ctx.reply("Room add nahi hua: " + e.message);
+    }
+  }
+
+  if (s.payRoom) {
+    const utr = ctx.message.text.trim();
+    if (!/^\d{12}$/.test(utr)) {
+      return ctx.reply("⚠️ 12-digit UTR number bhejein.");
+    }
+
+    try {
+      await api("request_payment", {
+        room_id: s.payRoom,
+        user_id: id,
+        utr
+      });
+
+      delete states[id];
+
+      await ctx.reply(
+        "✅ UTR submit ho gaya!\n\nAdmin payment check karega. Approval ke baad owner number milega."
+      );
+
+      await ctx.telegram.sendMessage(
+        ADMIN_ID,
+        `🔔 New payment request\nUser: ${id}\nUTR: ${utr}\n\n/pending se approve ya reject karein.`
+      );
+    } catch (e) {
+      ctx.reply("❌ Request submit nahi hui: " + e.message);
+    }
+  }
+});
+
+app.get("/", (_, res) => res.send("Room Finder Allahabad Bot Active"));
+app.listen(process.env.PORT || 3000, () => console.log("Server started"));
+
+bot.launch().then(() => console.log("Bot started"));
+
+process.once("SIGINT", () => bot.stop("SIGINT"));
+process.once("SIGTERM", () => bot.stop("SIGTERM"));
+    
